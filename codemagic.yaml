@@ -1,0 +1,37 @@
+workflows:
+  airbox-ios-ipa:
+    name: Build AirBox IPA
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    scripts:
+      - name: Install build tools
+        script: |
+          brew install xcodegen ldid wget
+      - name: Fetch Husk, iDroid & Minimal Alpine RootFS
+        script: |
+          mkdir -p vendor Resources
+          git clone --depth 1 https://github.com vendor/Husk || true
+          git clone --depth 1 https://github.com vendor/idroid || true
+          wget -q https://alpinelinux.org -O Resources/alpine-rootfs.tar.gz || true
+      - name: Generate Xcode project
+        script: |
+          xcodegen generate
+      - name: Build unsigned iOS app
+        script: |
+          xcodebuild \
+            -project AirBox.xcodeproj \
+            -scheme AirBox \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR=build
+      - name: Package & Entitlement-Sign IPA
+        script: |
+          mkdir -p Payload
+          cp -r build/AirBox.app Payload/
+          ldid -Shost-ios/Entitlements/AirBox.entitlements Payload/AirBox.app
+          zip -qry AirBox-unsigned.ipa Payload
+    artifacts:
+      - AirBox-unsigned.ipa

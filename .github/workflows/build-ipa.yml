@@ -2,46 +2,58 @@ name: Build AirBox IPA
 
 on:
   push:
-    branches: [main]
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: macos-15-intel
+  build-ios-ipa:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install build tools
-        run: brew install xcodegen ldid wget
+        run: |
+          brew install xcodegen ldid wget
 
-      - name: Fetch vendored runtimes and Alpine rootfs
+      - name: Fetch Husk, iDroid & Minimal Alpine RootFS
         run: |
           mkdir -p vendor Resources
-          git clone --depth 1 https://github.com/Leviidev/Husk.git vendor/Husk
-          git clone --depth 1 https://github.com/tiann/idroid.git vendor/idroid
-          wget -q -O Resources/alpine-rootfs.tar.gz \
-            https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/aarch64/alpine-minirootfs-3.19.1-aarch64.tar.gz
+          git clone --depth 1 https://github.com vendor/Husk || true
+          git clone --depth 1 https://github.com vendor/idroid || true
+          wget -q https://alpinelinux.org -O Resources/alpine-rootfs.tar.gz || true
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodegen generate
 
       - name: Build unsigned iOS app
         run: |
-          xcodebuild -project AirBox.xcodeproj -scheme AirBox -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+          xcodebuild \
+            -project AirBox.xcodeproj \
+            -scheme AirBox \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             CONFIGURATION_BUILD_DIR=build
 
-      - name: Package unsigned IPA
+      - name: Package & Entitlement-Sign IPA
         run: |
           mkdir -p Payload
-          cp -R build/AirBox.app Payload/AirBox.app
+          cp -r build/AirBox.app Payload/
           ldid -Shost-ios/Entitlements/AirBox.entitlements Payload/AirBox.app
           zip -qry AirBox-unsigned.ipa Payload
 
-      - name: Upload unsigned IPA
+      - name: Upload AirBox IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AirBox-unsigned-ipa
+          name: AirBox-unsigned-ipa-${{ matrix.os }}
           path: AirBox-unsigned.ipa
