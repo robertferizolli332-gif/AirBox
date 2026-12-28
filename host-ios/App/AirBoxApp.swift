@@ -1,0 +1,330 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+private enum AirBoxHIDType {
+    static let move: UInt8 = 0
+    static let select: UInt8 = 1
+    static let menu: UInt8 = 2
+    static let home: UInt8 = 3
+    static let playPause: UInt8 = 4
+}
+
+@main
+struct AirBoxApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        _ = ExternalDisplayManager.shared
+        return true
+    }
+}
+
+final class ExternalDisplayManager: NSObject, ObservableObject {
+    static let shared = ExternalDisplayManager()
+
+    @Published private(set) var isExternalDisplayConnected = false
+    private var externalWindow: UIWindow?
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSceneWillConnect(_:)),
+            name: UIScene.willConnectNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSceneDidDisconnect(_:)),
+            name: UIScene.didDisconnectNotification,
+            object: nil)
+        DispatchQueue.main.async { [weak self] in
+            self?.syncConnectedScenes()
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleSceneWillConnect(_ notification: Notification) {
+        guard let scene = notification.object as? UIScene else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.attachExternalScene(scene)
+        }
+    }
+
+    @objc private func handleSceneDidDisconnect(_ notification: Notification) {
+        guard let scene = notification.object as? UIScene else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.detachExternalScene(scene)
+        }
+    }
+
+    private func syncConnectedScenes() {
+        for scene in UIApplication.shared.connectedScenes
+            where scene.configuration?.role == .windowExternalDisplayNonInteractive {
+            attachExternalScene(scene)
+        }
+    }
+
+    private func attachExternalScene(_ scene: UIScene) {
+        guard let windowScene = scene as? UIWindowScene,
+              windowScene.configuration.role == .windowExternalDisplayNonInteractive,
+              externalWindow == nil else { return }
+
+        let window = UIWindow(windowScene: windowScene)
+        let hostController = UIHostingController(rootView: MetalFramebufferView().ignoresSafeArea())
+        hostController.view.backgroundColor = .black
+        window.rootViewController = hostController
+        window.frame = windowScene.screen.bounds
+        window.isHidden = false
+        externalWindow = window
+        isExternalDisplayConnected = true
+    }
+
+    private func detachExternalScene(_ scene: UIScene) {
+        guard let windowScene = scene as? UIWindowScene,
+              externalWindow?.windowScene === windowScene else { return }
+        externalWindow?.isHidden = true
+        externalWindow?.rootViewController = nil
+        externalWindow = nil
+        isExternalDisplayConnected = false
+    }
+}
+
+struct SiriRemoteView: View {
+    @State private var lastTrackpadLocation: CGPoint?
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ZStack(alignment: .top) {
+                RoundedRectangle(cornerRadius: 24)
+                    .fill(Color.white.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24)
+                            .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                    )
+                VStack(spacing: 6) {
+                    Text("Siri Remote")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text("Swipe to navigate  •  Tap to select")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                .padding()
+            }
+            .frame(height: 150)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        let origin = lastTrackpadLocation ?? value.startLocation
+                        let dx = value.location.x - origin.x
+                        let dy = value.location.y - origin.y
+                        lastTrackpadLocation = value.location
+                        QEMUBridge.shared.sendHIDEvent(
+                            type: AirBoxHIDType.move,
+                            dx: clampedAxis(dx),
+                            dy: clampedAxis(dy),
+                            buttons: 0)
+                    }
+                    .onEnded { value in
+                        lastTrackpadLocation = nil
+                        QEMUBridge.shared.sendHIDEvent(
+                            type: AirBoxHIDType.move,
+                            dx: clampedAxis(value.translation.width),
+                            dy: clampedAxis(value.translation.height),
+                            buttons: 0)
+                    }
+            )
+            .simultaneousGesture(
+                TapGesture()
+                    .onEnded {
+                        QEMUBridge.shared.sendHIDEvent(
+                            type: AirBoxHIDType.select,
+                            dx: 0,
+                            dy: 0,
+                            buttons: 1)
+                    }
+            )
+
+            HStack(spacing: 22) {
+                remoteButton(title: "Back", systemImage: "arrow.left.circle.fill", type: AirBoxHIDType.menu)
+                remoteButton(title: "Home", systemImage: "house.circle.fill", type: AirBoxHIDType.home)
+                remoteButton(title: "Play/Pause", systemImage: "playpause.fill", type: AirBoxHIDType.playPause)
+            }
+        }
+    }
+
+    private func clampedAxis(_ value: CGFloat) -> Int16 {
+        Int16(max(-127, min(127, Int(value.rounded()))))
+    }
+
+    private func remoteButton(title: String, systemImage: String, type: UInt8) -> some View {
+        Button {
+            QEMUBridge.shared.sendHIDEvent(type: type, dx: 0, dy: 0, buttons: 1)
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 30))
+                    .frame(width: 66, height: 66)
+                    .background(Circle().fill(Color.white.opacity(0.14)))
+                    .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                Text(title)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+}
+
+struct ContentView: View {
+    @ObservedObject private var displayManager = ExternalDisplayManager.shared
+    @State private var isIPSWImporterPresented = false
+    @State private var isRootFSImporterPresented = false
+    @State private var selectedIPSWURL: URL?
+    @State private var selectedRootFSURL: URL?
+    @State private var isSessionRunning = false
+    @State private var statusMessage = "Import a tvOS .ipsw to boot the 30 FPS session."
+
+    private var bundledRootFSPath: String? {
+        Bundle.main.path(forResource: "alpine-rootfs", ofType: "tar.gz")
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("AirBox")
+                .font(.largeTitle.bold())
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if displayManager.isExternalDisplayConnected {
+                Text("Projecting full-screen to your TV. Use the Siri Remote below.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                MetalFramebufferView()
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                    )
+            }
+
+            HStack(spacing: 10) {
+                Button("Select IPSW") {
+                    isIPSWImporterPresented = true
+                }
+                .buttonStyle(.bordered)
+
+                Button("Select RootFS") {
+                    isRootFSImporterPresented = true
+                }
+                .buttonStyle(.bordered)
+
+                if isSessionRunning {
+                    Button("Stop") {
+                        stopSession()
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Button("Boot tvOS") {
+                        bootSession()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedIPSWURL == nil)
+                }
+            }
+
+            Text(statusMessage)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            SiriRemoteView()
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .background(Color.black.ignoresSafeArea())
+        .foregroundColor(.white)
+        .fileImporter(
+            isPresented: $isIPSWImporterPresented,
+            allowedContentTypes: [UTType(filenameExtension: "ipsw") ?? .item],
+            allowsMultipleSelection: false) { result in
+                handleImport(result) { url in
+                    selectedIPSWURL?.stopAccessingSecurityScopedResource()
+                    selectedIPSWURL = url
+                    statusMessage = "Selected \(url.lastPathComponent)"
+                }
+            }
+        .fileImporter(
+            isPresented: $isRootFSImporterPresented,
+            allowedContentTypes: [.archive, .data],
+            allowsMultipleSelection: false) { result in
+                handleImport(result) { url in
+                    selectedRootFSURL?.stopAccessingSecurityScopedResource()
+                    selectedRootFSURL = url
+                    statusMessage = "RootFS: \(url.lastPathComponent)"
+                }
+            }
+        .onDisappear {
+            releaseSecurityScopes()
+        }
+    }
+
+    private func handleImport(_ result: Result<[URL], Error>, onSuccess: (URL) -> Void) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else {
+                statusMessage = "No file was selected."
+                return
+            }
+            if url.startAccessingSecurityScopedResource() {
+                onSuccess(url)
+            } else {
+                statusMessage = "Unable to access \(url.lastPathComponent)"
+            }
+        case .failure(let error):
+            statusMessage = "Import failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func bootSession() {
+        guard let ipswURL = selectedIPSWURL else { return }
+        let rootfs = selectedRootFSURL?.path ?? bundledRootFSPath ?? ""
+        statusMessage = "Booting \(ipswURL.lastPathComponent) at 30 FPS..."
+        isSessionRunning = true
+        QEMUBridge.shared.startVM(ipswPath: ipswURL.path, rootfsPath: rootfs)
+    }
+
+    private func stopSession() {
+        QEMUBridge.shared.stopVM()
+        isSessionRunning = false
+        releaseSecurityScopes()
+        statusMessage = "Session stopped. Import an IPSW to boot again."
+    }
+
+    private func releaseSecurityScopes() {
+        selectedIPSWURL?.stopAccessingSecurityScopedResource()
+        selectedRootFSURL?.stopAccessingSecurityScopedResource()
+    }
+}

@@ -1,0 +1,74 @@
+name: AirBox
+
+options:
+  bundleIdPrefix: com.airbox
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  projectFormat: xcode16_0
+
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.airbox.tvos
+    SWIFT_VERSION: "5.0"
+    SWIFT_OBJC_BRIDGING_HEADER: host-ios/Bridge/QEMUBridge.h
+    CODE_SIGN_ENTITLEMENTS: host-ios/Entitlements/AirBox.entitlements
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_STYLE: Manual
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    TARGETED_DEVICE_FAMILY: "1"
+    CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_ENABLE_MODULES: YES
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    CLANG_CXX_LIBRARY: libc++
+    ENABLE_BITCODE: NO
+    SDKROOT: iphoneos
+    SUPPORTED_PLATFORMS: iphoneos
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+
+targets:
+  AirBox:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: host-ios/App
+      - path: host-ios/Bridge
+      - path: Resources
+        optional: true
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: IOSurface.framework
+      - sdk: UIKit.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreFoundation.framework
+      - sdk: libz.tbd
+      - sdk: libc++.tbd
+    info:
+      path: AirBox-Info.plist
+      properties:
+        CFBundleDisplayName: AirBox
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        CFBundlePackageType: APPL
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIFileSharingEnabled: true
+
+schemes:
+  AirBox:
+    build:
+      targets:
+        AirBox: [run, test, profile, analyze, archive]
+    run:
+      config: Release
+    archive:
+      config: Release
