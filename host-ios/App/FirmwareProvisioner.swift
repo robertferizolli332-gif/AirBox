@@ -190,6 +190,7 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
     private var session: URLSession!
     private var activeDownload: URLSessionDownloadTask?
     private var extractBaseProgress: Double = 0
+    private var preferredMemoryMB: Int = 3072
 
     /// Official Apple CDN firmware URLs for Apple TV HD (AppleTV5,3) and
     /// Apple TV 4K (AppleTV6,2), plus a full OTA fallback for AppleTV6,2.
@@ -275,17 +276,18 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
         }
     }
 
-    func autoProvisionAndBoot() {
+    func autoProvisionAndBoot(memoryMB: Int = 3072) {
         let preferred = releases.first(where: { $0.signed }) ?? releases.first
         guard let release = preferred else {
             statusMessage = "No firmware release available."
             return
         }
+        preferredMemoryMB = (memoryMB == 2048 || memoryMB == 4096) ? memoryMB : 3072
         selectedRelease = release
         downloadAndProvision(from: release.url, displayName: release.name)
     }
 
-    func provision(from localURL: URL) {
+    func provision(from localURL: URL, memoryMB: Int = 3072) {
         let copied = vmDirectory.appendingPathComponent(localURL.lastPathComponent)
         do {
             try FileManager.default.createDirectory(at: vmDirectory, withIntermediateDirectories: true)
@@ -307,6 +309,7 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
             url: copied,
             expectedBytes: 0,
             signed: true)
+        preferredMemoryMB = (memoryMB == 2048 || memoryMB == 4096) ? memoryMB : 3072
         extractBaseProgress = 0.05
         extractAndBoot(archiveURL: copied, displayName: localURL.lastPathComponent)
     }
@@ -382,7 +385,9 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
                     self.progress = 1.0
                     self.statusMessage = "Booting tvOS from \(displayName)…"
                     self.isBusy = false
-                    QEMUBridge.shared().startVM(ipswPath: archiveURL.path, rootfsPath: prepared.path)
+                    QEMUBridge.shared().startVM(ipswPath: archiveURL.path,
+                                               rootfsPath: prepared.path,
+                                               memoryMB: self.preferredMemoryMB)
                 }
             } catch {
                 DispatchQueue.main.async {

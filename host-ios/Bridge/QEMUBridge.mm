@@ -133,8 +133,11 @@ static NSString *airBoxFindQEMUBinary(void) {
                  bytesPerPixel:(int)bytesPerPixel;
 - (BOOL)airBoxStartInProcessQEMUWithIPSW:(NSString *)ipswPath
                                  rootfs:(NSString *)rootfsPath
-                           hidSocketPath:(NSString *)hidSocketPath;
-- (BOOL)airBoxLaunchGuestWithIPSW:(NSString *)ipswPath rootfs:(NSString *)rootfsPath;
+                           hidSocketPath:(NSString *)hidSocketPath
+                               memoryMB:(NSUInteger)memoryMB;
+- (BOOL)airBoxLaunchGuestWithIPSW:(NSString *)ipswPath
+                           rootfs:(NSString *)rootfsPath
+                         memoryMB:(NSUInteger)memoryMB;
 - (void)airBoxStartFrameLoop;
 - (void)airBoxStopInternal;
 
@@ -149,6 +152,7 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
     IOSurfaceRef _framebufferSurface;
     BOOL _hypervisorSupported;
     BOOL _inProcessQEMU;
+    NSUInteger _memoryMB;
     std::atomic<bool> _running;
     std::atomic<bool> _frameDirty;
     std::mutex _clientsMutex;
@@ -182,6 +186,7 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
         _running.store(false, std::memory_order_release);
         _frameDirty.store(false, std::memory_order_release);
         _inProcessQEMU = NO;
+        _memoryMB = 3072;
         _hidListenFD = -1;
         _frameListenFD = -1;
         _hidClientFd = -1;
@@ -248,7 +253,10 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
     return _frameDirty.exchange(false, std::memory_order_acq_rel);
 }
 
-- (void)startVMWithIPSWPath:(NSString *)ipswPath rootfsPath:(NSString *)rootfsPath {
+- (void)startVMWithIPSWPath:(NSString *)ipswPath
+                 rootfsPath:(NSString *)rootfsPath
+                  memoryMB:(NSUInteger)memoryMB {
+    NSUInteger selectedMemory = (memoryMB == 2048 || memoryMB == 4096) ? memoryMB : 3072;
     dispatch_async(_lifecycleQueue, ^{
         [self airBoxStopInternal];
 
@@ -256,22 +264,27 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
         NSString *rootfs = [rootfsPath copy];
         NSString *hidSocketPath = airBoxTempPath(@"airbox-hid.sock");
         unlink(hidSocketPath.fileSystemRepresentation);
+        self->_memoryMB = selectedMemory;
 
 #if AIRBOX_ENABLE_LIBQEMU
         BOOL launched = [self airBoxStartInProcessQEMUWithIPSW:ipsw
                                                         rootfs:rootfs
-                                                  hidSocketPath:hidSocketPath];
+                                                  hidSocketPath:hidSocketPath
+                                                      memoryMB:selectedMemory];
 #else
         BOOL hidReady = [self airBoxSetupHIDSocket];
         BOOL frameReady = [self airBoxSetupFrameSocket];
         if (!hidReady || !frameReady) {
             NSLog(@"AirBox: guest socket initialization failed (hid=%d, frame=%d)", hidReady, frameReady);
         }
-        BOOL launched = [self airBoxLaunchGuestWithIPSW:ipsw rootfs:rootfs];
+        BOOL launched = [self airBoxLaunchGuestWithIPSW:ipsw
+                                                 rootfs:rootfs
+                                               memoryMB:selectedMemory];
 #endif
-        NSLog(@"AirBox: accel=%@ engine=%@ guestLaunched=%d",
+        NSLog(@"AirBox: accel=%@ engine=%@ memory=%luMB guestLaunched=%d",
               self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi",
-              self->_inProcessQEMU ? @"qemu_init" : @"qemu-system-aarch64", launched);
+              self->_inProcessQEMU ? @"qemu_init" : @"qemu-system-aarch64",
+              (unsigned long)self->_memoryMB, launched);
 
         self->_running.store(YES, std::memory_order_release);
         if (!self->_inProcessQEMU) {
@@ -627,7 +640,8 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
 
 - (BOOL)airBoxStartInProcessQEMUWithIPSW:(NSString *)ipswPath
                                  rootfs:(NSString *)rootfsPath
-                           hidSocketPath:(NSString *)hidSocketPath {
+                           hidSocketPath:(NSString *)hidSocketPath
+                               memoryMB:(NSUInteger)memoryMB {
 #if AIRBOX_ENABLE_LIBQEMU
     NSString *kernelPath = [[NSBundle mainBundle] pathForResource:@"Image" ofType:@"gz"];
     NSString *initrdPath = [[NSBundle mainBundle] pathForResource:@"initramfs.cpio" ofType:@"gz"];
@@ -645,7 +659,7 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
         @"-M", @"virt,highmem=on",
         @"-cpu", cpu,
         @"-accel", console,
-        @"-m", @"3072",
+        @"-m", [NSString stringWithFormat:@"%lu", (unsigned long)memoryMB],
         @"-smp", @"4",
         @"-kernel", kernelPath,
         @"-initrd", initrdPath,
@@ -689,13 +703,16 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
     (void)ipswPath;
     (void)rootfsPath;
     (void)hidSocketPath;
+    (void)memoryMB;
     return NO;
 #endif
 }
 
 #pragma mark - External QEMU process
 
-- (BOOL)airBoxLaunchGuestWithIPSW:(NSString *)ipswPath rootfs:(NSString *)rootfsPath {
+- (BOOL)airBoxLaunchGuestWithIPSW:(NSString *)ipswPath
+                           rootfs:(NSString *)rootfsPath
+                         memoryMB:(NSUInteger)memoryMB {
     NSString *qemuPath = airBoxFindQEMUBinary();
     if (qemuPath.length == 0) {
         return NO;
@@ -712,7 +729,7 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
         @"-M", @"virt,highmem=on",
         @"-cpu", self->_hypervisorSupported ? @"host" : @"max",
         @"-accel", self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi",
-        @"-m", @"3072",
+        @"-m", [NSString stringWithFormat:@"%lu", (unsigned long)memoryMB],
         @"-smp", @"4",
     ]];
     if (kernelPath.length > 0) {

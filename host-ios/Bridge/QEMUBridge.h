@@ -15,7 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)consumeDirtyFrame;
 - (void)startVMWithIPSWPath:(NSString *)ipswPath
-                rootfsPath:(NSString *)rootfsPath NS_SWIFT_NAME(startVM(ipswPath:rootfsPath:));
+                rootfsPath:(NSString *)rootfsPath
+                 memoryMB:(NSUInteger)memoryMB NS_SWIFT_NAME(startVM(ipswPath:rootfsPath:memoryMB:));
 - (void)stopVM;
 - (void)sendHIDEventWithType:(uint8_t)type
                           dx:(int16_t)dx

@@ -225,6 +225,7 @@ struct ContentView: View {
     @State private var selectedIPSWURL: URL?
     @State private var selectedRootFSURL: URL?
     @State private var isSessionRunning = false
+    @State private var selectedMemoryMB = 3072
     @State private var statusMessage = "Tap Auto-Download & Boot tvOS or import your own IPSW."
 
     private var bundledRootFSPath: String? {
@@ -250,6 +251,22 @@ struct ContentView: View {
                     .accessibilityLabel("AirPlay")
             }
 
+            if !isSessionRunning {
+                VStack(spacing: 6) {
+                    Text("VM RAM")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Picker("VM RAM", selection: $selectedMemoryMB) {
+                        Text("2 GB").tag(2048)
+                        Text("3 GB").tag(3072)
+                        Text("4 GB").tag(4096)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(provisioner.isBusy)
+                }
+            }
+
             if displayManager.isExternalDisplayConnected {
                 SiriRemoteView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -270,7 +287,7 @@ struct ContentView: View {
 
                 VStack(spacing: 10) {
                     Button {
-                        provisioner.autoProvisionAndBoot()
+                        provisioner.autoProvisionAndBoot(memoryMB: selectedMemoryMB)
                     } label: {
                         Label("Auto-Download & Boot tvOS", systemImage: "tv.and.hifispeaker.fill")
                             .frame(maxWidth: .infinity)
@@ -347,6 +364,11 @@ struct ContentView: View {
                     statusMessage = "RootFS: \(url.lastPathComponent)"
                 }
             }
+        .onChange(of: provisioner.statusMessage) { message in
+            if message.hasPrefix("Booting tvOS from") {
+                isSessionRunning = true
+            }
+        }
         .onAppear {
             provisioner.refreshManifest()
         }
@@ -377,7 +399,9 @@ struct ContentView: View {
         let rootfs = selectedRootFSURL?.path ?? bundledRootFSPath ?? ""
         statusMessage = "Booting \(ipswURL.lastPathComponent) at 30 FPS..."
         isSessionRunning = true
-        QEMUBridge.shared().startVM(ipswPath: ipswURL.path, rootfsPath: rootfs)
+        QEMUBridge.shared().startVM(ipswPath: ipswURL.path,
+                                   rootfsPath: rootfs,
+                                   memoryMB: selectedMemoryMB)
     }
 
     private func stopSession() {
