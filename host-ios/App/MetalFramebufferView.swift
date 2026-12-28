@@ -68,9 +68,15 @@ struct MetalFramebufferView: UIViewRepresentable {
         }
 
         func refreshDrawableSize(on view: MTKView) {
-            let surface = QEMUBridge.shared().framebufferSurface
-            let width = surface?.width ?? 1280
-            let height = surface?.height ?? 720
+            let width: Int
+            let height: Int
+            if let surface = QEMUBridge.shared().framebufferSurface {
+                width = Int(IOSurfaceGetWidth(surface))
+                height = Int(IOSurfaceGetHeight(surface))
+            } else {
+                width = 1280
+                height = 720
+            }
             let targetSize = CGSize(width: width, height: height)
             guard targetSize != configuredSize else { return }
             configuredSize = targetSize
@@ -93,10 +99,10 @@ struct MetalFramebufferView: UIViewRepresentable {
             if surfaceTexture == nil || boundSurface !== surface {
                 let descriptor = MTLTextureDescriptor.texture2DDescriptor(
                     pixelFormat: .bgra8Unorm,
-                    width: surface.width,
-                    height: surface.height,
+                    width: Int(IOSurfaceGetWidth(surface)),
+                    height: Int(IOSurfaceGetHeight(surface)),
                     mipmapped: false)
-                descriptor.usage = MTLTextureUsage([.shaderRead, .blitSource])
+                descriptor.usage = .shaderRead
                 // IOSurface-backed textures automatically use shared unified memory.
                 guard let texture = device.makeTexture(
                     descriptor: descriptor,
