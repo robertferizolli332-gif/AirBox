@@ -212,17 +212,42 @@ mknod -m 666 "$STAGE/dev/zero" c 1 5 2>/dev/null || true
 ( cd "$STAGE" && find . -print | cpio -o -H newc ) | gzip -9 > "$RES/initramfs.cpio.gz"
 ok "wrote Resources/initramfs.cpio.gz"
 
-if [ -f "$DEPS/lib/libqemu-system-aarch64.dylib" ] && [ -d "$QEMU_SRC/ui" ]; then
-    cat > "$CONFIG" <<EOF
-AIRBOX_ENABLE_LIBQEMU = 1
-HEADER_SEARCH_PATHS = \$(inherited) $(QEMU_SRC) $(QEMU_SRC)/include $(HUSK_SYSROOT)/include
-LIBRARY_SEARCH_PATHS = \$(inherited) $(DEPS)/lib
-AIRBOX_ENGINE_LDFLAGS = $(DEPS)/lib/libqemu-system-aarch64.dylib $(DEPS)/lib/*.a -lz -liconv -lbz2
-EOF
-    ok "in-process QEMU engine enabled"
-else
+QEMU_DYLIB="$DEPS/lib/libqemu-system-aarch64.dylib"
+QEMU_ARCHIVE_COUNT=0
+for archive in "$DEPS"/lib/*.a; do
+    [ -f "$archive" ] && QEMU_ARCHIVE_COUNT=$((QEMU_ARCHIVE_COUNT + 1))
+done
+
+if [ ! -f "$QEMU_DYLIB" ] && [ "$QEMU_ARCHIVE_COUNT" -eq 0 ]; then
     printf 'AIRBOX_ENABLE_LIBQEMU = 0\n' > "$CONFIG"
     warn "in-process QEMU engine unavailable; Xcode will build the native shell without embedded QEMU"
+else
+    # xcconfig/OTHER_LDFLAGS does not expand shell globs: ld receives "*.a"
+    # literally and fails with "file not found". Expand static archives here.
+    ENGINE_LDFLAGS=""
+    if [ -f "$QEMU_DYLIB" ]; then
+        ENGINE_LDFLAGS="\$(SRCROOT)/build-deps/ios-arm64/lib/libqemu-system-aarch64.dylib"
+    fi
+    for archive in "$DEPS"/lib/*.a; do
+        [ -f "$archive" ] || continue
+        if [ -n "$ENGINE_LDFLAGS" ]; then
+            ENGINE_LDFLAGS="$ENGINE_LDFLAGS "
+        fi
+        ENGINE_LDFLAGS="$ENGINE_LDFLAGS \$(SRCROOT)/build-deps/ios-arm64/lib/$(basename "$archive")"
+    done
+    if [ -n "$ENGINE_LDFLAGS" ]; then
+        cat > "$CONFIG" <<EOF
+AIRBOX_ENABLE_LIBQEMU = 1
+HEADER_SEARCH_PATHS = \$(inherited) \$(SRCROOT)/vendor/Husk/third_party/build/$QEMU_VERSION \$(SRCROOT)/vendor/Husk/third_party/build/$QEMU_VERSION/include \$(SRCROOT)/vendor/Husk/build/ios-arm64/sysroot/include
+LIBRARY_SEARCH_PATHS = \$(inherited) \$(SRCROOT)/build-deps/ios-arm64/lib
+LD_RUNPATH_SEARCH_PATHS = \$(inherited) @executable_path/Frameworks
+AIRBOX_ENGINE_LDFLAGS = $ENGINE_LDFLAGS
+EOF
+        ok "in-process QEMU engine enabled"
+    else
+        printf 'AIRBOX_ENABLE_LIBQEMU = 0\n' > "$CONFIG"
+        warn "in-process QEMU engine unavailable; Xcode will build the native shell without embedded QEMU"
+    fi
 fi
 
 step "Engine build summary"

@@ -258,4 +258,32 @@ bool airbox_qemu_is_running(void)
     return running;
 }
 
+#else /* !AIRBOX_ENABLE_LIBQEMU */
+
+/* Stub implementations so the native shell always links when the preloaded
+ * QEMU dylib is unavailable (for example when Husk's iOS build fails on a CI
+ * runner). QEMUBridge still calls airbox_qemu_stop() on shutdown regardless
+ * of which engine was selected at build time. */
+
+int airbox_qemu_start(int argc,
+                      char **argv,
+                      AirBoxQEMUFrameCallback frameCallback,
+                      void *context)
+{
+    (void)argc;
+    (void)argv;
+    (void)frameCallback;
+    (void)context;
+    return -1;
+}
+
+void airbox_qemu_stop(void)
+{
+}
+
+bool airbox_qemu_is_running(void)
+{
+    return false;
+}
+
 #endif /* AIRBOX_ENABLE_LIBQEMU */

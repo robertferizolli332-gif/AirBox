@@ -28,6 +28,14 @@ workflows:
         script: |
           mkdir -p Payload
           cp -r build/AirBox.app Payload/
+          if [ -f build-deps/ios-arm64/lib/libqemu-system-aarch64.dylib ]; then
+            mkdir -p Payload/AirBox.app/Frameworks
+            cp -f build-deps/ios-arm64/lib/libqemu-system-aarch64.dylib Payload/AirBox.app/Frameworks/
+            install_name_tool -id @rpath/libqemu-system-aarch64.dylib Payload/AirBox.app/Frameworks/libqemu-system-aarch64.dylib
+            otool -L Payload/AirBox.app/AirBox | awk '/libqemu-system-aarch64/ {print $1}' | while read -r old; do
+              install_name_tool -change "$old" @rpath/libqemu-system-aarch64.dylib Payload/AirBox.app/AirBox
+            done
+          fi
           ldid -Shost-ios/Entitlements/AirBox.entitlements Payload/AirBox.app
           zip -qry AirBox-unsigned.ipa Payload
           echo "Uploading IPA to catbox:"

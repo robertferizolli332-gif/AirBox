@@ -47,6 +47,7 @@ targets:
         optional: true
     dependencies:
       - sdk: AVKit.framework
+      - sdk: Compression.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
       - sdk: IOSurface.framework

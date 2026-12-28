@@ -143,10 +143,12 @@ static NSString *airBoxFindQEMUBinary(void) {
 
 @end
 
+#if AIRBOX_ENABLE_LIBQEMU
 static void airBoxForwardFrame(void *pixels, int width, int height, int stride, int bpp, void *context) {
     QEMUBridge *bridge = (__bridge QEMUBridge *)context;
     [bridge airBoxPresentQEMUFrame:pixels width:width height:height stride:stride bytesPerPixel:bpp];
 }
+#endif
 
 @implementation QEMUBridge {
     IOSurfaceRef _framebufferSurface;
@@ -211,9 +213,11 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
 }
 
 - (void)dealloc {
+#if AIRBOX_ENABLE_LIBQEMU
     if (_inProcessQEMU) {
         airbox_qemu_stop();
     }
+#endif
     if (_hidAcceptSource) {
         dispatch_source_cancel(_hidAcceptSource);
     }
@@ -824,10 +828,12 @@ static void airBoxForwardFrame(void *pixels, int width, int height, int stride, 
     _running.store(false, std::memory_order_release);
     dispatch_semaphore_signal(_wakeSemaphore);
 
+#if AIRBOX_ENABLE_LIBQEMU
     if (_inProcessQEMU) {
         airbox_qemu_stop();
         _inProcessQEMU = NO;
     }
+#endif
     if (_hidAcceptSource) {
         dispatch_source_cancel(_hidAcceptSource);
         _hidAcceptSource = nil;
