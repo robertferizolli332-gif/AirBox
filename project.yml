@@ -27,25 +27,39 @@ settings:
     SDKROOT: iphoneos
     SUPPORTED_PLATFORMS: iphoneos
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    GCC_PREPROCESSOR_DEFINITIONS: $(inherited) AIRBOX_ENABLE_LIBQEMU=$(AIRBOX_ENABLE_LIBQEMU)
+    HEADER_SEARCH_PATHS: $(inherited) build-deps/ios-arm64/include
+    LIBRARY_SEARCH_PATHS: $(inherited) build-deps/ios-arm64/lib
+    OTHER_LDFLAGS: $(inherited) $(AIRBOX_ENGINE_LDFLAGS)
 
 targets:
   AirBox:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
+    configFiles:
+      Debug: build-deps/ios-arm64/AirBoxEngine.xcconfig
+      Release: build-deps/ios-arm64/AirBoxEngine.xcconfig
     sources:
       - path: host-ios/App
       - path: host-ios/Bridge
       - path: Resources
         optional: true
     dependencies:
+      - sdk: AVKit.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
       - sdk: IOSurface.framework
       - sdk: UIKit.framework
       - sdk: CoreVideo.framework
       - sdk: CoreFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
       - sdk: libz.tbd
+      - sdk: libiconv.tbd
+      - sdk: libbz2.tbd
       - sdk: libc++.tbd
     info:
       path: AirBox-Info.plist

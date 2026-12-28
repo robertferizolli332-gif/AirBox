@@ -1,4 +1,5 @@
 #import "QEMUBridge.h"
+#import "AirBoxQEMU.h"
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreVideo/CoreVideo.h>
@@ -21,7 +22,6 @@
 #import <sys/wait.h>
 #import <time.h>
 #import <unistd.h>
-#import <zlib.h>
 
 #import <algorithm>
 #import <atomic>
@@ -41,7 +41,6 @@ constexpr uint32_t kAirBoxFrameWidth = 1280;
 constexpr uint32_t kAirBoxFrameHeight = 720;
 constexpr size_t kAirBoxFrameBytes = kAirBoxFrameWidth * kAirBoxFrameHeight * 4;
 constexpr int64_t kAirBoxFrameBudgetMicroseconds = 33333;
-constexpr size_t kAirBoxChunkSize = 65536;
 
 typedef struct __attribute__((packed)) {
     uint8_t type;
@@ -76,238 +75,6 @@ static void airBoxCloseAndUnlink(int &fd, NSString *path) {
         unlink(path.fileSystemRepresentation);
     }
 }
-
-static uint16_t airBoxReadLE16(const uint8_t *bytes) {
-    return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
-}
-
-static uint32_t airBoxReadLE32(const uint8_t *bytes) {
-    return (uint32_t)bytes[0]
-         | ((uint32_t)bytes[1] << 8)
-         | ((uint32_t)bytes[2] << 16)
-         | ((uint32_t)bytes[3] << 24);
-}
-
-struct AirBoxZIPEntry {
-    std::string name;
-    uint64_t localHeaderOffset = 0;
-    uint64_t compressedSize = 0;
-    uint32_t uncompressedSize = 0;
-    uint16_t method = 0;
-};
-
-class AirBoxZIPArchive {
-public:
-    explicit AirBoxZIPArchive(const std::string &path)
-        : _fd(::open(path.c_str(), O_RDONLY)) {}
-
-    ~AirBoxZIPArchive() {
-        if (_fd >= 0) {
-            ::close(_fd);
-        }
-    }
-
-    AirBoxZIPArchive(const AirBoxZIPArchive &) = delete;
-    AirBoxZIPArchive &operator=(const AirBoxZIPArchive &) = delete;
-
-    bool valid() {
-        return _fd >= 0 && parse();
-    }
-
-    bool extractFirstMatching(const std::string &needle, const std::string &destination) {
-        if (!valid() || needle.empty()) {
-            return false;
-        }
-        for (const AirBoxZIPEntry &entry : _entries) {
-            if (entry.name.find(needle) != std::string::npos) {
-                return extractEntry(entry, destination);
-            }
-        }
-        return false;
-    }
-
-private:
-    int _fd = -1;
-    bool _parsed = false;
-    bool _parseOK = false;
-    std::vector<AirBoxZIPEntry> _entries;
-
-    bool readAt(uint64_t offset, uint8_t *buffer, size_t length) const {
-        if (_fd < 0) {
-            return false;
-        }
-        size_t total = 0;
-        while (total < length) {
-            ssize_t count = ::pread(_fd, buffer + total, length - total, (off_t)(offset + total));
-            if (count < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                return false;
-            }
-            if (count == 0) {
-                return false;
-            }
-            total += (size_t)count;
-        }
-        return true;
-    }
-
-    bool parse() {
-        if (_parsed) {
-            return _parseOK;
-        }
-        _parsed = true;
-
-        struct stat info;
-        if (fstat(_fd, &info) != 0 || info.st_size < 22) {
-            return _parseOK = false;
-        }
-        uint64_t fileSize = (uint64_t)info.st_size;
-        uint64_t tailLength = std::min<uint64_t>(fileSize, 65557);
-        std::vector<uint8_t> tail((size_t)tailLength);
-        if (!readAt(fileSize - tailLength, tail.data(), tail.size())) {
-            return _parseOK = false;
-        }
-
-        ssize_t eocd = -1;
-        for (ssize_t i = (ssize_t)tail.size() - 22; i >= 0; --i) {
-            if (airBoxReadLE32(tail.data() + i) == 0x06054b50) {
-                eocd = i;
-                break;
-            }
-        }
-        if (eocd < 0) {
-            return _parseOK = false;
-        }
-
-        uint16_t entryCount = airBoxReadLE16(tail.data() + eocd + 10);
-        uint32_t directorySize = airBoxReadLE32(tail.data() + eocd + 12);
-        uint32_t directoryOffset = airBoxReadLE32(tail.data() + eocd + 16);
-        if (entryCount == 0xFFFF || directoryOffset == 0xFFFFFFFF ||
-            (uint64_t)directoryOffset + directorySize > fileSize) {
-            return _parseOK = false;
-        }
-
-        std::vector<uint8_t> directory(directorySize);
-        if (!readAt(directoryOffset, directory.data(), directory.size())) {
-            return _parseOK = false;
-        }
-
-        size_t position = 0;
-        for (uint16_t i = 0; i < entryCount; ++i) {
-            if (position + 46 > directory.size()) {
-                break;
-            }
-            const uint8_t *record = directory.data() + position;
-            if (airBoxReadLE32(record) != 0x02014b50) {
-                break;
-            }
-            AirBoxZIPEntry entry;
-            entry.method = airBoxReadLE16(record + 10);
-            entry.compressedSize = airBoxReadLE32(record + 20);
-            entry.uncompressedSize = airBoxReadLE32(record + 24);
-            uint16_t nameLength = airBoxReadLE16(record + 28);
-            uint16_t extraLength = airBoxReadLE16(record + 30);
-            uint16_t commentLength = airBoxReadLE16(record + 32);
-            entry.localHeaderOffset = airBoxReadLE32(record + 42);
-            size_t recordLength = 46 + nameLength + extraLength + commentLength;
-            if (position + recordLength > directory.size()) {
-                break;
-            }
-            entry.name.assign((const char *)(record + 46), nameLength);
-            _entries.push_back(std::move(entry));
-            position += recordLength;
-        }
-        return _parseOK = !_entries.empty();
-    }
-
-    bool extractEntry(const AirBoxZIPEntry &entry, const std::string &destination) {
-        uint8_t localHeader[30];
-        if (!readAt(entry.localHeaderOffset, localHeader, sizeof(localHeader)) ||
-            airBoxReadLE32(localHeader) != 0x04034b50) {
-            return false;
-        }
-        uint16_t nameLength = airBoxReadLE16(localHeader + 26);
-        uint16_t extraLength = airBoxReadLE16(localHeader + 28);
-        uint64_t dataOffset = entry.localHeaderOffset + 30 + nameLength + extraLength;
-
-        FILE *output = ::fopen(destination.c_str(), "wb");
-        if (!output) {
-            return false;
-        }
-
-        z_stream stream;
-        memset(&stream, 0, sizeof(stream));
-        bool inflateReady = false;
-        if (entry.method == 8) {
-            if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) {
-                ::fclose(output);
-                return false;
-            }
-            inflateReady = true;
-        } else if (entry.method != 0) {
-            ::fclose(output);
-            return false;
-        }
-
-        std::vector<uint8_t> inBuffer(kAirBoxChunkSize);
-        std::vector<uint8_t> outBuffer(kAirBoxChunkSize);
-        uint64_t remaining = entry.compressedSize;
-        bool success = true;
-
-        while (remaining > 0 && success) {
-            size_t toRead = (size_t)std::min<uint64_t>(remaining, kAirBoxChunkSize);
-            uint64_t readOffset = dataOffset + (entry.compressedSize - remaining);
-            if (!readAt(readOffset, inBuffer.data(), toRead)) {
-                success = false;
-                break;
-            }
-            remaining -= toRead;
-
-            if (entry.method == 0) {
-                if (::fwrite(inBuffer.data(), 1, toRead, output) != toRead) {
-                    success = false;
-                }
-                continue;
-            }
-
-            stream.next_in = inBuffer.data();
-            stream.avail_in = (uInt)toRead;
-            while (stream.avail_in > 0 && success) {
-                stream.next_out = outBuffer.data();
-                stream.avail_out = (uInt)outBuffer.size();
-                int status = inflate(&stream, Z_NO_FLUSH);
-                size_t produced = outBuffer.size() - stream.avail_out;
-                if (produced > 0 && ::fwrite(outBuffer.data(), 1, produced, output) != produced) {
-                    success = false;
-                    break;
-                }
-                if (status == Z_STREAM_END) {
-                    break;
-                }
-                if (status == Z_BUF_ERROR && produced == 0) {
-                    break;
-                }
-                if (status != Z_OK && status != Z_BUF_ERROR) {
-                    success = false;
-                    break;
-                }
-            }
-        }
-
-        if (inflateReady) {
-            inflateEnd(&stream);
-        }
-        if (::fclose(output) != 0) {
-            success = false;
-        }
-        if (!success) {
-            ::unlink(destination.c_str());
-        }
-        return success;
-    }
-};
 
 static NSString *airBoxFindQEMUBinary(void) {
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
@@ -347,27 +114,41 @@ static NSString *airBoxFindQEMUBinary(void) {
 - (BOOL)airBoxDetectHypervisor;
 - (IOSurfaceRef)airBoxCreateFramebufferSurface;
 - (BOOL)airBoxSetupServerSocket:(int *)fdOut
-                           path:(NSString *)path
-                          queue:(dispatch_queue_t)queue
-                         source:(dispatch_source_t *)sourceOut
-                        handler:(dispatch_block_t)handler;
+                            path:(NSString *)path
+                           queue:(dispatch_queue_t)queue
+                          source:(dispatch_source_t *)sourceOut
+                         handler:(dispatch_block_t)handler;
 - (BOOL)airBoxSetupHIDSocket;
 - (BOOL)airBoxSetupFrameSocket;
+- (BOOL)airBoxConnectHIDClientToPath:(NSString *)path;
 - (void)airBoxAcceptHIDClientsOnFD:(int)fd;
 - (void)airBoxAcceptFrameClientOnFD:(int)fd;
 - (void)airBoxResetFrameClient;
 - (BOOL)airBoxPumpFrameClient;
 - (void)airBoxPresentFrameBytes:(const uint8_t *)bytes;
-- (void)airBoxRenderStatusFrame;
+- (void)airBoxPresentQEMUFrame:(const void *)pixels
+                         width:(int)width
+                        height:(int)height
+                        stride:(int)stride
+                 bytesPerPixel:(int)bytesPerPixel;
+- (BOOL)airBoxStartInProcessQEMUWithIPSW:(NSString *)ipswPath
+                                 rootfs:(NSString *)rootfsPath
+                           hidSocketPath:(NSString *)hidSocketPath;
 - (BOOL)airBoxLaunchGuestWithIPSW:(NSString *)ipswPath rootfs:(NSString *)rootfsPath;
 - (void)airBoxStartFrameLoop;
 - (void)airBoxStopInternal;
 
 @end
 
+static void airBoxForwardFrame(void *pixels, int width, int height, int stride, int bpp, void *context) {
+    QEMUBridge *bridge = (__bridge QEMUBridge *)context;
+    [bridge airBoxPresentQEMUFrame:pixels width:width height:height stride:stride bytesPerPixel:bpp];
+}
+
 @implementation QEMUBridge {
     IOSurfaceRef _framebufferSurface;
     BOOL _hypervisorSupported;
+    BOOL _inProcessQEMU;
     std::atomic<bool> _running;
     std::atomic<bool> _frameDirty;
     std::mutex _clientsMutex;
@@ -380,10 +161,10 @@ static NSString *airBoxFindQEMUBinary(void) {
     dispatch_source_t _frameAcceptSource;
     int _hidListenFD;
     int _frameListenFD;
+    int _hidClientFd;
     int _frameClientFD;
     size_t _frameReceivedBytes;
     pid_t _guestPID;
-    uint64_t _statusFrameCounter;
 }
 
 + (QEMUBridge *)shared {
@@ -400,12 +181,13 @@ static NSString *airBoxFindQEMUBinary(void) {
     if (self) {
         _running.store(false, std::memory_order_release);
         _frameDirty.store(false, std::memory_order_release);
+        _inProcessQEMU = NO;
         _hidListenFD = -1;
         _frameListenFD = -1;
+        _hidClientFd = -1;
         _frameClientFD = -1;
         _frameReceivedBytes = 0;
         _guestPID = -1;
-        _statusFrameCounter = 0;
         _stagingFrame.resize(kAirBoxFrameBytes);
         _hypervisorSupported = [self airBoxDetectHypervisor];
         _lifecycleQueue = dispatch_queue_create(
@@ -424,11 +206,17 @@ static NSString *airBoxFindQEMUBinary(void) {
 }
 
 - (void)dealloc {
+    if (_inProcessQEMU) {
+        airbox_qemu_stop();
+    }
     if (_hidAcceptSource) {
         dispatch_source_cancel(_hidAcceptSource);
     }
     if (_frameAcceptSource) {
         dispatch_source_cancel(_frameAcceptSource);
+    }
+    if (_hidClientFd >= 0) {
+        close(_hidClientFd);
     }
     if (_frameClientFD >= 0) {
         close(_frameClientFD);
@@ -466,18 +254,29 @@ static NSString *airBoxFindQEMUBinary(void) {
 
         NSString *ipsw = [ipswPath copy];
         NSString *rootfs = [rootfsPath copy];
+        NSString *hidSocketPath = airBoxTempPath(@"airbox-hid.sock");
+        unlink(hidSocketPath.fileSystemRepresentation);
+
+#if AIRBOX_ENABLE_LIBQEMU
+        BOOL launched = [self airBoxStartInProcessQEMUWithIPSW:ipsw
+                                                        rootfs:rootfs
+                                                  hidSocketPath:hidSocketPath];
+#else
         BOOL hidReady = [self airBoxSetupHIDSocket];
         BOOL frameReady = [self airBoxSetupFrameSocket];
         if (!hidReady || !frameReady) {
             NSLog(@"AirBox: guest socket initialization failed (hid=%d, frame=%d)", hidReady, frameReady);
         }
-
         BOOL launched = [self airBoxLaunchGuestWithIPSW:ipsw rootfs:rootfs];
-        NSLog(@"AirBox: accel=%@ guestLaunched=%d",
-              self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi", launched);
+#endif
+        NSLog(@"AirBox: accel=%@ engine=%@ guestLaunched=%d",
+              self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi",
+              self->_inProcessQEMU ? @"qemu_init" : @"qemu-system-aarch64", launched);
 
         self->_running.store(YES, std::memory_order_release);
-        [self airBoxStartFrameLoop];
+        if (!self->_inProcessQEMU) {
+            [self airBoxStartFrameLoop];
+        }
     });
 }
 
@@ -499,6 +298,15 @@ static NSString *airBoxFindQEMUBinary(void) {
     std::vector<int> disconnectedClients;
     {
         std::lock_guard<std::mutex> lock(_clientsMutex);
+        if (_hidClientFd >= 0) {
+            ssize_t written = write(_hidClientFd, payload, sizeof(packet));
+            if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                // Non-blocking socket backpressure; next HID event retries.
+            } else if (written != (ssize_t)sizeof(packet)) {
+                close(_hidClientFd);
+                _hidClientFd = -1;
+            }
+        }
         for (int client : _hidClients) {
             ssize_t written = write(client, payload, sizeof(packet));
             if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
@@ -563,10 +371,10 @@ static NSString *airBoxFindQEMUBinary(void) {
 }
 
 - (BOOL)airBoxSetupServerSocket:(int *)fdOut
-                           path:(NSString *)path
-                          queue:(dispatch_queue_t)queue
-                         source:(dispatch_source_t *)sourceOut
-                        handler:(dispatch_block_t)handler {
+                            path:(NSString *)path
+                           queue:(dispatch_queue_t)queue
+                          source:(dispatch_source_t *)sourceOut
+                         handler:(dispatch_block_t)handler {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         return NO;
@@ -645,6 +453,38 @@ static NSString *airBoxFindQEMUBinary(void) {
         _frameAcceptSource = acceptSource;
     }
     return configured;
+}
+
+- (BOOL)airBoxConnectHIDClientToPath:(NSString *)path {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return NO;
+    }
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    const char *socketPath = path.fileSystemRepresentation;
+    size_t pathLength = strlen(socketPath);
+    if (pathLength >= sizeof(address.sun_path)) {
+        close(fd);
+        return NO;
+    }
+    memcpy(address.sun_path, socketPath, pathLength + 1);
+    socklen_t addressLength = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + pathLength + 1);
+
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        if (connect(fd, (struct sockaddr *)&address, addressLength) == 0) {
+            if (!airBoxSetNonBlocking(fd)) {
+                close(fd);
+                return NO;
+            }
+            _hidClientFd = fd;
+            return YES;
+        }
+        usleep(50000);
+    }
+    close(fd);
+    return NO;
 }
 
 - (void)airBoxAcceptHIDClientsOnFD:(int)fd {
@@ -742,52 +582,118 @@ static NSString *airBoxFindQEMUBinary(void) {
         memcpy(base + y * bytesPerRow, bytes + y * kAirBoxFrameWidth * 4, kAirBoxFrameWidth * 4);
     }
     IOSurfaceUnlock(surface, 0, &seed);
+    _frameDirty.store(true, std::memory_order_release);
+    dispatch_semaphore_signal(_wakeSemaphore);
 }
 
-- (void)airBoxRenderStatusFrame {
+- (void)airBoxPresentQEMUFrame:(const void *)pixels
+                         width:(int)width
+                        height:(int)height
+                        stride:(int)stride
+                 bytesPerPixel:(int)bytesPerPixel {
     IOSurfaceRef surface = _framebufferSurface;
-    if (surface == NULL) {
+    if (surface == NULL || pixels == NULL || width <= 0 || height <= 0 || stride <= 0 || bytesPerPixel < 3) {
         return;
     }
+    uint32_t surfaceWidth = IOSurfaceGetWidth(surface);
+    uint32_t surfaceHeight = IOSurfaceGetHeight(surface);
+    uint32_t copyWidth = (uint32_t)std::min<int>(width, (int)surfaceWidth);
+    uint32_t copyHeight = (uint32_t)std::min<int>(height, (int)surfaceHeight);
+
     uint32_t seed = 0;
     if (IOSurfaceLock(surface, 0, &seed) != 0) {
         return;
     }
+    const uint8_t *src = (const uint8_t *)pixels;
     uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(surface);
-    size_t bytesPerRow = IOSurfaceGetBytesPerRow(surface);
-    uint64_t tick = ++_statusFrameCounter;
-
-    for (uint32_t y = 0; y < kAirBoxFrameHeight; ++y) {
-        uint8_t *row = base + y * bytesPerRow;
-        uint8_t level = (uint8_t)(12 + (y * 18) / kAirBoxFrameHeight);
-        for (uint32_t x = 0; x < kAirBoxFrameWidth; ++x) {
-            size_t offset = x * 4;
-            row[offset + 0] = (uint8_t)(level + 10);
-            row[offset + 1] = level;
-            row[offset + 2] = (uint8_t)(level + 4);
-            row[offset + 3] = 255;
-        }
-    }
-
-    uint32_t barWidth = 420;
-    uint32_t barHeight = 8;
-    uint32_t barX = (kAirBoxFrameWidth - barWidth) / 2;
-    uint32_t barY = (kAirBoxFrameHeight - barHeight) / 2;
-    uint32_t pulse = (uint32_t)((tick * 12) % (barWidth + 160));
-    for (uint32_t y = 0; y < barHeight; ++y) {
-        uint8_t *row = base + (barY + y) * bytesPerRow;
-        for (uint32_t x = 0; x < barWidth; ++x) {
-            int32_t distance = (int32_t)(x + 80) - (int32_t)pulse;
-            uint32_t intensity = (distance >= 0 && distance < 160) ? (uint32_t)(255 - distance) : 0;
-            size_t offset = (barX + x) * 4;
-            row[offset + 0] = (uint8_t)(30 + intensity);
-            row[offset + 1] = (uint8_t)(40 + intensity);
-            row[offset + 2] = (uint8_t)(60 + intensity);
-            row[offset + 3] = 255;
+    size_t dstBytesPerRow = IOSurfaceGetBytesPerRow(surface);
+    for (uint32_t y = 0; y < copyHeight; ++y) {
+        const uint8_t *srcRow = src + (size_t)y * (size_t)stride;
+        uint8_t *dstRow = base + (size_t)y * dstBytesPerRow;
+        for (uint32_t x = 0; x < copyWidth; ++x) {
+            size_t offset = (size_t)x * 4;
+            dstRow[offset + 0] = srcRow[(size_t)x * (size_t)bytesPerPixel + 0];
+            dstRow[offset + 1] = srcRow[(size_t)x * (size_t)bytesPerPixel + 1];
+            dstRow[offset + 2] = srcRow[(size_t)x * (size_t)bytesPerPixel + 2];
+            dstRow[offset + 3] = 255;
         }
     }
     IOSurfaceUnlock(surface, 0, &seed);
+    _frameDirty.store(true, std::memory_order_release);
+    dispatch_semaphore_signal(_wakeSemaphore);
 }
+
+#pragma mark - In-process QEMU (qemu_init + DisplayChangeListener)
+
+- (BOOL)airBoxStartInProcessQEMUWithIPSW:(NSString *)ipswPath
+                                 rootfs:(NSString *)rootfsPath
+                           hidSocketPath:(NSString *)hidSocketPath {
+#if AIRBOX_ENABLE_LIBQEMU
+    NSString *kernelPath = [[NSBundle mainBundle] pathForResource:@"Image" ofType:@"gz"];
+    NSString *initrdPath = [[NSBundle mainBundle] pathForResource:@"initramfs.cpio" ofType:@"gz"];
+    if (kernelPath.length == 0 || initrdPath.length == 0) {
+        NSLog(@"AirBox: bundled Image.gz or initramfs.cpio.gz is missing");
+        return NO;
+    }
+
+    NSString *console = self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi";
+    NSString *cpu = self->_hypervisorSupported ? @"host" : @"max";
+    NSString *append = [NSString stringWithFormat:@"console=hvc0 quiet panic=-1 rdinit=/init ipsw=%@",
+                        ipswPath.length > 0 ? ipswPath : @"none"];
+    NSMutableArray<NSString *> *arguments = [NSMutableArray arrayWithObjects:
+        @"qemu-system-aarch64",
+        @"-M", @"virt,highmem=on",
+        @"-cpu", cpu,
+        @"-accel", console,
+        @"-m", @"3072",
+        @"-smp", @"4",
+        @"-kernel", kernelPath,
+        @"-initrd", initrdPath,
+        @"-append", append,
+        nil];
+
+    if (rootfsPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:rootfsPath]) {
+        [arguments addObjectsFromArray:@[
+            @"-drive", [NSString stringWithFormat:@"if=none,id=tvos0,file=%@,format=raw", rootfsPath],
+            @"-device", @"virtio-blk-device,drive=tvos0",
+        ]];
+    }
+    [arguments addObjectsFromArray:@[
+        @"-device", @"virtio-gpu-pci,xres=1280,yres=720",
+        @"-device", @"virtio-net-device,netdev=net0",
+        @"-netdev", @"user,id=net0",
+        @"-chardev", [NSString stringWithFormat:@"socket,id=hid0,path=%@,server=on,wait=off", hidSocketPath],
+        @"-device", @"virtio-serial-device",
+        @"-device", @"virtserialport,chardev=hid0,name=com.airbox.hid",
+        @"-display", @"none",
+    ]];
+
+    std::vector<char *> cArguments;
+    cArguments.reserve(arguments.count + 1);
+    for (NSString *argument in arguments) {
+        cArguments.push_back(const_cast<char *>(argument.fileSystemRepresentation));
+    }
+    cArguments.push_back(nullptr);
+
+    int result = airbox_qemu_start((int)arguments.count,
+                                   cArguments.data(),
+                                   airBoxForwardFrame,
+                                   (__bridge void *)self);
+    if (result != 0) {
+        NSLog(@"AirBox: airbox_qemu_start failed");
+        return NO;
+    }
+    self->_inProcessQEMU = YES;
+    return [self airBoxConnectHIDClientToPath:hidSocketPath];
+#else
+    (void)ipswPath;
+    (void)rootfsPath;
+    (void)hidSocketPath;
+    return NO;
+#endif
+}
+
+#pragma mark - External QEMU process
 
 - (BOOL)airBoxLaunchGuestWithIPSW:(NSString *)ipswPath rootfs:(NSString *)rootfsPath {
     NSString *qemuPath = airBoxFindQEMUBinary();
@@ -795,59 +701,45 @@ static NSString *airBoxFindQEMUBinary(void) {
         return NO;
     }
 
-    NSString *workDirectory = airBoxTempPath(@"airbox-guest");
-    [[NSFileManager defaultManager] createDirectoryAtPath:workDirectory
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
-    NSString *kernelPath = [workDirectory stringByAppendingPathComponent:@"kernelcache"];
-    NSString *ramdiskPath = [workDirectory stringByAppendingPathComponent:@"ramdisk"];
-
-    if (ipswPath.length > 0) {
-        AirBoxZIPArchive archive(ipswPath.fileSystemRepresentation);
-        if (archive.valid()) {
-            if (!archive.extractFirstMatching("kernelcache", kernelPath.fileSystemRepresentation)) {
-                NSLog(@"AirBox: no kernelcache found in IPSW");
-            }
-            if (!archive.extractFirstMatching("ramdisk", ramdiskPath.fileSystemRepresentation)) {
-                NSLog(@"AirBox: no ramdisk found in IPSW");
-            }
-        } else {
-            NSLog(@"AirBox: unable to parse IPSW archive at %@", ipswPath);
-        }
-    }
-
     NSFileManager *fileManager = [NSFileManager defaultManager];
-    NSMutableArray<NSString *> *arguments = [NSMutableArray arrayWithObject:qemuPath];
-    [arguments addObjectsFromArray:@[
-        @"-accel", self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi",
-        @"-machine", self->_hypervisorSupported ? @"virt,highmem=off" : @"virt",
-        @"-cpu", self->_hypervisorSupported ? @"max" : @"cortex-a57",
-        @"-m", @"2048",
-        @"-smp", @"4",
-    ]];
-
-    if ([fileManager fileExistsAtPath:kernelPath]) {
-        [arguments addObjectsFromArray:@[@"-kernel", kernelPath]];
-    }
-    if ([fileManager fileExistsAtPath:ramdiskPath]) {
-        [arguments addObjectsFromArray:@[@"-initrd", ramdiskPath]];
-    }
-    if (rootfsPath.length > 0 && [fileManager fileExistsAtPath:rootfsPath]) {
-        [arguments addObjectsFromArray:@[
-            @"-drive", [NSString stringWithFormat:@"file=%@,format=raw,if=none,id=rootfs", rootfsPath],
-            @"-device", @"virtio-blk-pci,drive=rootfs",
-        ]];
-    }
-
+    NSString *kernelPath = [[NSBundle mainBundle] pathForResource:@"Image" ofType:@"gz"];
+    NSString *initrdPath = [[NSBundle mainBundle] pathForResource:@"initramfs.cpio" ofType:@"gz"];
     NSString *hidSocketPath = airBoxTempPath(@"airbox-hid.sock");
     NSString *frameSocketPath = airBoxTempPath(@"airbox-fb.sock");
+
+    NSMutableArray<NSString *> *arguments = [NSMutableArray arrayWithObject:qemuPath];
     [arguments addObjectsFromArray:@[
-        @"-device", @"virtio-serial-pci,id=airbox-serial",
-        @"-chardev", [NSString stringWithFormat:@"socket,path=%@,server=off,id=airbox-hid", hidSocketPath],
-        @"-device", @"virtconsole,chardev=airbox-hid,name=airbox.hid",
-        @"-chardev", [NSString stringWithFormat:@"socket,path=%@,server=off,id=airbox-fb", frameSocketPath],
-        @"-device", @"virtserialport,chardev=airbox-fb,name=airbox.fb",
+        @"-M", @"virt,highmem=on",
+        @"-cpu", self->_hypervisorSupported ? @"host" : @"max",
+        @"-accel", self->_hypervisorSupported ? @"hvf" : @"tcg,thread=multi",
+        @"-m", @"3072",
+        @"-smp", @"4",
+    ]];
+    if (kernelPath.length > 0) {
+        [arguments addObjectsFromArray:@[@"-kernel", kernelPath]];
+    }
+    if (initrdPath.length > 0) {
+        [arguments addObjectsFromArray:@[@"-initrd", initrdPath]];
+    }
+    NSString *append = [NSString stringWithFormat:@"console=hvc0 quiet panic=-1 rdinit=/init ipsw=%@",
+                        ipswPath.length > 0 ? ipswPath : @"none"];
+    [arguments addObjectsFromArray:@[@"-append", append]];
+
+    if (rootfsPath.length > 0 && [fileManager fileExistsAtPath:rootfsPath]) {
+        [arguments addObjectsFromArray:@[
+            @"-drive", [NSString stringWithFormat:@"if=none,id=tvos0,file=%@,format=raw", rootfsPath],
+            @"-device", @"virtio-blk-device,drive=tvos0",
+        ]];
+    }
+    [arguments addObjectsFromArray:@[
+        @"-device", @"virtio-gpu-pci,xres=1280,yres=720",
+        @"-device", @"virtio-net-device,netdev=net0",
+        @"-netdev", @"user,id=net0",
+        @"-chardev", [NSString stringWithFormat:@"socket,id=hid0,path=%@,server=off", hidSocketPath],
+        @"-device", @"virtio-serial-device",
+        @"-device", @"virtserialport,chardev=hid0,name=com.airbox.hid",
+        @"-chardev", [NSString stringWithFormat:@"socket,id=fb0,path=%@,server=off", frameSocketPath],
+        @"-device", @"virtserialport,chardev=fb0,name=com.airbox.framebuffer",
         @"-display", @"none",
     ]];
 
@@ -898,11 +790,7 @@ static NSString *airBoxFindQEMUBinary(void) {
                 }
             }
 
-            BOOL hasGuestFrame = [self airBoxPumpFrameClient];
-            if (!hasGuestFrame) {
-                [self airBoxRenderStatusFrame];
-            }
-            self->_frameDirty.store(true, std::memory_order_release);
+            [self airBoxPumpFrameClient];
 
             auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - frameStart).count();
@@ -919,6 +807,10 @@ static NSString *airBoxFindQEMUBinary(void) {
     _running.store(false, std::memory_order_release);
     dispatch_semaphore_signal(_wakeSemaphore);
 
+    if (_inProcessQEMU) {
+        airbox_qemu_stop();
+        _inProcessQEMU = NO;
+    }
     if (_hidAcceptSource) {
         dispatch_source_cancel(_hidAcceptSource);
         _hidAcceptSource = nil;
@@ -926,6 +818,10 @@ static NSString *airBoxFindQEMUBinary(void) {
     if (_frameAcceptSource) {
         dispatch_source_cancel(_frameAcceptSource);
         _frameAcceptSource = nil;
+    }
+    if (_hidClientFd >= 0) {
+        close(_hidClientFd);
+        _hidClientFd = -1;
     }
 
     if (_guestPID > 0) {

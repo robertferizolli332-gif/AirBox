@@ -1,0 +1,60 @@
+#!/bin/sh
+# AirBox initramfs /init - headless Linux -> iDroid ikernel tvOS boot.
+set -e
+
+# Raise per-user process limit so tvOS launchd can spawn its full daemon set.
+ulimit -u 4096 2>/dev/null || true
+ulimit -n 65536 2>/dev/null || true
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /tvos
+
+mkdir -p /dev/pts /run/ikernel /fw
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -b /dev/vda ] && break
+    sleep 0.1
+done
+
+# tvos-rootfs.img is a 4 KiB-aligned AIRBOXFW1 container built on the iOS host
+# from the IPSW's kernelcache, DeviceTree, dyld_shared_cache and rootfs DMG.
+if [ -b /dev/vda ]; then
+    dd if=/dev/vda of=/run/fw-header bs=4096 count=1 2>/dev/null
+    if head -c 9 /run/fw-header | grep -q 'AIRBOXFW1'; then
+        while IFS= read -r line; do
+            case "$line" in
+                *=*)
+                    name="${line%%=*}"
+                    span="${line#*=}"
+                    offset="${span%%,*}"
+                    size="${span##*,}"
+                    case "$name" in
+                        ''|*[!A-Za-z0-9._-]*) continue ;;
+                    esac
+                    blocks=$(( (size + 4095) / 4096 ))
+                    start=$(( offset / 4096 ))
+                    dd if=/dev/vda of="/tvos/$name" bs=4096 skip="$start" count="$blocks" 2>/dev/null
+                    truncate -s "$size" "/tvos/$name" 2>/dev/null || true
+                    ;;
+            esac
+        done < /run/fw-header
+    else
+        mount -o ro /dev/vda /fw 2>/dev/null || true
+    fi
+fi
+
+if [ -x /usr/local/bin/airbox-hid-daemon ]; then
+    /usr/local/bin/airbox-hid-daemon &
+fi
+
+exec /usr/local/bin/ikernel \
+    --root /tvos \
+    --refresh 30 \
+    --panel-port 0 \
+    --scratch /run/ikernel \
+    /sbin/launchd

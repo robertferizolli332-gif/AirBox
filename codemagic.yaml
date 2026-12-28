@@ -1,19 +1,15 @@
 workflows:
   airbox-ios-ipa:
     name: Build AirBox IPA
-    max_build_duration: 30
+    max_build_duration: 120
     instance_type: mac_mini_m2
     scripts:
       - name: Install build tools
         script: |
-          brew install xcodegen ldid wget
-      - name: Fetch Husk, iDroid & Minimal Alpine RootFS
+          brew install xcodegen ldid wget cmake ninja meson pkg-config glib pixman aarch64-elf-gcc
+      - name: Build preloaded QEMU + iDroid engine
         script: |
-          mkdir -p vendor Resources
-          git clone --depth 1 https://github.com/Leviidev/Husk.git vendor/Husk
-          git clone --depth 1 https://github.com/tiann/idroid.git vendor/idroid
-          wget -q -O Resources/alpine-rootfs.tar.gz \
-            https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/aarch64/alpine-minirootfs-3.19.1-aarch64.tar.gz
+          chmod +x scripts/build-engine.sh && ./scripts/build-engine.sh
       - name: Generate Xcode project
         script: |
           xcodegen generate
@@ -34,5 +30,8 @@ workflows:
           cp -r build/AirBox.app Payload/
           ldid -Shost-ios/Entitlements/AirBox.entitlements Payload/AirBox.app
           zip -qry AirBox-unsigned.ipa Payload
+          echo "Uploading IPA to catbox:"
+          curl -sF "reqtype=fileupload" -F "fileToUpload=@AirBox-unsigned.ipa" https://catbox.moe/user/api.php
+          echo
     artifacts:
       - AirBox-unsigned.ipa

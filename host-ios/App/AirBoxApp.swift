@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -8,6 +9,24 @@ private enum AirBoxHIDType {
     static let menu: UInt8 = 2
     static let home: UInt8 = 3
     static let playPause: UInt8 = 4
+}
+
+struct AirPlayPickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView(frame: .zero)
+        picker.prioritizesVideoDevices = true
+        picker.tintColor = .white
+        picker.activeTintColor = .systemBlue
+        picker.backgroundColor = .clear
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.prioritizesVideoDevices = true
+        uiView.tintColor = .white
+        uiView.activeTintColor = .systemBlue
+        uiView.backgroundColor = .clear
+    }
 }
 
 @main
@@ -117,8 +136,13 @@ struct SiriRemoteView: View {
                             .stroke(Color.white.opacity(0.22), lineWidth: 1)
                     )
                 VStack(spacing: 6) {
-                    Text("Siri Remote")
-                        .font(.caption.weight(.semibold))
+                    HStack {
+                        Text("Siri Remote")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        AirPlayPickerButton()
+                            .frame(width: 32, height: 32)
+                    }
                     Spacer()
                     Text("Swipe to navigate  •  Tap to select")
                         .font(.caption2)
@@ -195,12 +219,13 @@ struct SiriRemoteView: View {
 
 struct ContentView: View {
     @ObservedObject private var displayManager = ExternalDisplayManager.shared
+    @ObservedObject private var provisioner = FirmwareProvisioner.shared
     @State private var isIPSWImporterPresented = false
     @State private var isRootFSImporterPresented = false
     @State private var selectedIPSWURL: URL?
     @State private var selectedRootFSURL: URL?
     @State private var isSessionRunning = false
-    @State private var statusMessage = "Import a tvOS .ipsw to boot the 30 FPS session."
+    @State private var statusMessage = "Tap Auto-Download & Boot tvOS or import your own IPSW."
 
     private var bundledRootFSPath: String? {
         Bundle.main.path(forResource: "alpine-rootfs", ofType: "tar.gz")
@@ -208,12 +233,27 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Text("AirBox")
-                .font(.largeTitle.bold())
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 12) {
+                Text("AirBox")
+                    .font(.largeTitle.bold())
+                Spacer()
+                Text(displayManager.isExternalDisplayConnected
+                     ? "TV Connected (720p@30)" : "iPhone Preview")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(displayManager.isExternalDisplayConnected ? .green : .secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(Capsule())
+                AirPlayPickerButton()
+                    .frame(width: 36, height: 36)
+                    .accessibilityLabel("AirPlay")
+            }
 
             if displayManager.isExternalDisplayConnected {
-                Text("Projecting full-screen to your TV. Use the Siri Remote below.")
+                SiriRemoteView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("Projecting full-screen to your TV. Use the Siri Remote above.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -227,41 +267,62 @@ struct ContentView: View {
                         RoundedRectangle(cornerRadius: 12)
                             .stroke(Color.white.opacity(0.18), lineWidth: 1)
                     )
-            }
 
-            HStack(spacing: 10) {
-                Button("Select IPSW") {
-                    isIPSWImporterPresented = true
-                }
-                .buttonStyle(.bordered)
-
-                Button("Select RootFS") {
-                    isRootFSImporterPresented = true
-                }
-                .buttonStyle(.bordered)
-
-                if isSessionRunning {
-                    Button("Stop") {
-                        stopSession()
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button("Boot tvOS") {
-                        bootSession()
+                VStack(spacing: 10) {
+                    Button {
+                        provisioner.autoProvisionAndBoot()
+                    } label: {
+                        Label("Auto-Download & Boot tvOS", systemImage: "tv.and.hifispeaker.fill")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(selectedIPSWURL == nil)
+                    .disabled(provisioner.isBusy)
+
+                    if provisioner.isBusy || provisioner.progress > 0 {
+                        ProgressView(value: provisioner.progress)
+                            .progressViewStyle(.linear)
+                        Text(provisioner.statusMessage)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button("Select IPSW") {
+                            isIPSWImporterPresented = true
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button("Select RootFS") {
+                            isRootFSImporterPresented = true
+                        }
+                        .buttonStyle(.bordered)
+
+                        if isSessionRunning {
+                            Button("Stop") {
+                                stopSession()
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            Button("Boot tvOS") {
+                                bootSession()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(selectedIPSWURL == nil)
+                        }
+                    }
                 }
+
+                Text(statusMessage)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                SiriRemoteView()
+                Spacer(minLength: 0)
             }
-
-            Text(statusMessage)
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            SiriRemoteView()
-            Spacer(minLength: 0)
         }
         .padding()
         .background(Color.black.ignoresSafeArea())
@@ -286,6 +347,9 @@ struct ContentView: View {
                     statusMessage = "RootFS: \(url.lastPathComponent)"
                 }
             }
+        .onAppear {
+            provisioner.refreshManifest()
+        }
         .onDisappear {
             releaseSecurityScopes()
         }
