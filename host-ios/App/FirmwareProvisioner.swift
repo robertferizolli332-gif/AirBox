@@ -32,11 +32,12 @@ private final class AirBoxDecompressor {
 
     private let method: Method
     private var inflateStream = z_stream()
-    private var compressionStream = compression_stream()
+    private let compressionStream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
     private var lzfseActive = false
 
     init(method: UInt16) throws {
         guard let known = Method(rawValue: method) else {
+            compressionStream.deallocate()
             throw AirBoxProvisionerError.invalidArchive("unsupported compression method \(method)")
         }
         self.method = known
@@ -50,7 +51,12 @@ private final class AirBoxDecompressor {
                 throw AirBoxProvisionerError.decompressionFailed("inflateInit2_ returned \(status)")
             }
         case .lzfse:
-            let status = compression_stream_init(&compressionStream,
+            compressionStream.initialize(to: compression_stream(dst_ptr: nil,
+                                                                 dst_size: 0,
+                                                                 src_ptr: nil,
+                                                                 src_size: 0,
+                                                                 state: nil))
+            let status = compression_stream_init(compressionStream,
                                                  COMPRESSION_STREAM_DECODE,
                                                  COMPRESSION_LZFSE)
             guard status == COMPRESSION_STATUS_OK else {
@@ -66,8 +72,10 @@ private final class AirBoxDecompressor {
         if method == .deflate {
             _ = inflateEnd(&inflateStream)
         } else if lzfseActive {
-            _ = compression_stream_destroy(&compressionStream)
+            _ = compression_stream_destroy(compressionStream)
+            compressionStream.deinitialize(count: 1)
         }
+        compressionStream.deallocate()
     }
 
     /// Feeds one compressed chunk and returns all decoded bytes produced.
@@ -134,15 +142,15 @@ private final class AirBoxDecompressor {
                 src.initialize(from: buffer.baseAddress!, count: bytes.count)
             }
         }
-        compressionStream.src_ptr = src
-        compressionStream.src_size = bytes.count
+        compressionStream.pointee.src_ptr = src
+        compressionStream.pointee.src_size = bytes.count
         var output = Data()
         repeat {
-            compressionStream.dst_ptr = dst
-            compressionStream.dst_size = outputLimit
-            let flags = finalize ? COMPRESSION_STREAM_FINALIZE : compression_stream_flags(rawValue: 0)
-            let status = compression_stream_process(&compressionStream, flags)
-            let produced = outputLimit - compressionStream.dst_size
+            compressionStream.pointee.dst_ptr = dst
+            compressionStream.pointee.dst_size = outputLimit
+            let flags: Int32 = finalize ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+            let status = compression_stream_process(compressionStream, flags)
+            let produced = outputLimit - compressionStream.pointee.dst_size
             if produced > 0 {
                 output.append(dst, count: produced)
             }
@@ -152,7 +160,7 @@ private final class AirBoxDecompressor {
             if status == COMPRESSION_STATUS_ERROR {
                 throw AirBoxProvisionerError.decompressionFailed("compression_stream_process failed")
             }
-            if compressionStream.src_size == 0 && produced == 0 {
+            if compressionStream.pointee.src_size == 0 && produced == 0 {
                 break
             }
         } while true
