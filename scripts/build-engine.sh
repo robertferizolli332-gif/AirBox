@@ -99,7 +99,11 @@ fi
 if [ -d "$QEMU_SRC" ]; then
     mkdir -p "$DEPS/include/qemu"
     cp -R "$QEMU_SRC/include/." "$DEPS/include/qemu/" 2>/dev/null || true
-    cp -R "$QEMU_SRC/ui/console.h" "$DEPS/include/qemu/" 2>/dev/null || true
+fi
+# osdep.h includes the configure-generated config-host.h.
+CONFIG_HOST="$(find "$HUSK" -name config-host.h -type f 2>/dev/null | head -1 || true)"
+if [ -n "$CONFIG_HOST" ]; then
+    cp -f "$CONFIG_HOST" "$DEPS/include/config-host.h"
 fi
 
 step "Cross-compile iDroid ikernel for aarch64 Linux"
