@@ -611,30 +611,40 @@ static NSString *airBoxFindQEMUBinary(void) {
 
 - (BOOL)airBoxSetupHIDSocket {
     __weak QEMUBridge *weakSelf = self;
-    return [self airBoxSetupServerSocket:&_hidListenFD
-                                    path:airBoxTempPath(@"airbox-hid.sock")
-                                   queue:_vmQueue
-                                  source:&_hidAcceptSource
-                                 handler:^{
+    dispatch_source_t acceptSource = nil;
+    BOOL configured = [self airBoxSetupServerSocket:&_hidListenFD
+                                               path:airBoxTempPath(@"airbox-hid.sock")
+                                              queue:_vmQueue
+                                             source:&acceptSource
+                                            handler:^{
         QEMUBridge *strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf airBoxAcceptHIDClientsOnFD:strongSelf->_hidListenFD];
         }
     }];
+    if (configured) {
+        _hidAcceptSource = acceptSource;
+    }
+    return configured;
 }
 
 - (BOOL)airBoxSetupFrameSocket {
     __weak QEMUBridge *weakSelf = self;
-    return [self airBoxSetupServerSocket:&_frameListenFD
-                                    path:airBoxTempPath(@"airbox-fb.sock")
-                                   queue:_vmQueue
-                                  source:&_frameAcceptSource
-                                 handler:^{
+    dispatch_source_t acceptSource = nil;
+    BOOL configured = [self airBoxSetupServerSocket:&_frameListenFD
+                                               path:airBoxTempPath(@"airbox-fb.sock")
+                                              queue:_vmQueue
+                                             source:&acceptSource
+                                            handler:^{
         QEMUBridge *strongSelf = weakSelf;
         if (strongSelf) {
             [strongSelf airBoxAcceptFrameClientOnFD:strongSelf->_frameListenFD];
         }
     }];
+    if (configured) {
+        _frameAcceptSource = acceptSource;
+    }
+    return configured;
 }
 
 - (void)airBoxAcceptHIDClientsOnFD:(int)fd {
