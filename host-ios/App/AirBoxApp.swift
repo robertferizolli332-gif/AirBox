@@ -74,14 +74,14 @@ final class ExternalDisplayManager: NSObject, ObservableObject {
 
     private func syncConnectedScenes() {
         for scene in UIApplication.shared.connectedScenes
-            where scene.configuration?.role == .windowExternalDisplayNonInteractive {
+            where scene.session.configuration.role == UISceneSession.Role.windowExternalDisplayNonInteractive {
             attachExternalScene(scene)
         }
     }
 
     private func attachExternalScene(_ scene: UIScene) {
         guard let windowScene = scene as? UIWindowScene,
-              windowScene.configuration.role == .windowExternalDisplayNonInteractive,
+              windowScene.session.configuration.role == UISceneSession.Role.windowExternalDisplayNonInteractive,
               externalWindow == nil else { return }
 
         let window = UIWindow(windowScene: windowScene)
@@ -135,7 +135,7 @@ struct SiriRemoteView: View {
                         let dx = value.location.x - origin.x
                         let dy = value.location.y - origin.y
                         lastTrackpadLocation = value.location
-                        QEMUBridge.shared.sendHIDEvent(
+                        QEMUBridge.shared().sendHIDEvent(
                             type: AirBoxHIDType.move,
                             dx: clampedAxis(dx),
                             dy: clampedAxis(dy),
@@ -143,7 +143,7 @@ struct SiriRemoteView: View {
                     }
                     .onEnded { value in
                         lastTrackpadLocation = nil
-                        QEMUBridge.shared.sendHIDEvent(
+                        QEMUBridge.shared().sendHIDEvent(
                             type: AirBoxHIDType.move,
                             dx: clampedAxis(value.translation.width),
                             dy: clampedAxis(value.translation.height),
@@ -153,7 +153,7 @@ struct SiriRemoteView: View {
             .simultaneousGesture(
                 TapGesture()
                     .onEnded {
-                        QEMUBridge.shared.sendHIDEvent(
+                        QEMUBridge.shared().sendHIDEvent(
                             type: AirBoxHIDType.select,
                             dx: 0,
                             dy: 0,
@@ -175,7 +175,7 @@ struct SiriRemoteView: View {
 
     private func remoteButton(title: String, systemImage: String, type: UInt8) -> some View {
         Button {
-            QEMUBridge.shared.sendHIDEvent(type: type, dx: 0, dy: 0, buttons: 1)
+            QEMUBridge.shared().sendHIDEvent(type: type, dx: 0, dy: 0, buttons: 1)
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: systemImage)
@@ -313,11 +313,11 @@ struct ContentView: View {
         let rootfs = selectedRootFSURL?.path ?? bundledRootFSPath ?? ""
         statusMessage = "Booting \(ipswURL.lastPathComponent) at 30 FPS..."
         isSessionRunning = true
-        QEMUBridge.shared.startVM(ipswPath: ipswURL.path, rootfsPath: rootfs)
+        QEMUBridge.shared().startVM(ipswPath: ipswURL.path, rootfsPath: rootfs)
     }
 
     private func stopSession() {
-        QEMUBridge.shared.stopVM()
+        QEMUBridge.shared().stopVM()
         isSessionRunning = false
         releaseSecurityScopes()
         statusMessage = "Session stopped. Import an IPSW to boot again."

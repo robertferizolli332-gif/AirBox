@@ -68,7 +68,7 @@ struct MetalFramebufferView: UIViewRepresentable {
         }
 
         func refreshDrawableSize(on view: MTKView) {
-            let surface = QEMUBridge.shared.framebufferSurface
+            let surface = QEMUBridge.shared().framebufferSurface
             let width = surface?.width ?? 1280
             let height = surface?.height ?? 720
             let targetSize = CGSize(width: width, height: height)
@@ -85,8 +85,8 @@ struct MetalFramebufferView: UIViewRepresentable {
         @objc func renderFrame(_ link: CADisplayLink) {
             guard let view = view,
                   let device = view.device,
-                  QEMUBridge.shared.consumeDirtyFrame(),
-                  let surface = QEMUBridge.shared.framebufferSurface else { return }
+                  QEMUBridge.shared().consumeDirtyFrame(),
+                  let surface = QEMUBridge.shared().framebufferSurface else { return }
 
             refreshDrawableSize(on: view)
 
@@ -96,7 +96,7 @@ struct MetalFramebufferView: UIViewRepresentable {
                     width: surface.width,
                     height: surface.height,
                     mipmapped: false)
-                descriptor.usage = [.shaderRead, .blitSource]
+                descriptor.usage = MTLTextureUsage([.shaderRead, .blitSource])
                 // IOSurface-backed textures automatically use shared unified memory.
                 guard let texture = device.makeTexture(
                     descriptor: descriptor,
