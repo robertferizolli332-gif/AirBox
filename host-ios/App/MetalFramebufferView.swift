@@ -97,7 +97,7 @@ struct MetalFramebufferView: UIViewRepresentable {
                     height: surface.height,
                     mipmapped: false)
                 descriptor.usage = [.shaderRead, .blitSource]
-                descriptor.storageMode = MTLStorageMode.shared
+                // IOSurface-backed textures automatically use shared unified memory.
                 guard let texture = device.makeTexture(
                     descriptor: descriptor,
                     iosurface: surface,

@@ -25,9 +25,10 @@ jobs:
       - name: Fetch Husk, iDroid & Minimal Alpine RootFS
         run: |
           mkdir -p vendor Resources
-          git clone --depth 1 https://github.com vendor/Husk || true
-          git clone --depth 1 https://github.com vendor/idroid || true
-          wget -q https://alpinelinux.org -O Resources/alpine-rootfs.tar.gz || true
+          git clone --depth 1 https://github.com/Leviidev/Husk.git vendor/Husk
+          git clone --depth 1 https://github.com/tiann/idroid.git vendor/idroid
+          wget -q -O Resources/alpine-rootfs.tar.gz \
+            https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/aarch64/alpine-minirootfs-3.19.1-aarch64.tar.gz
 
       - name: Generate Xcode project
         run: |

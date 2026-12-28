@@ -4,11 +4,13 @@
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <IOSurface/IOSurfaceObjC.h>
+#import <dispatch/dispatch.h>
 #import <dlfcn.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <signal.h>
 #import <spawn.h>
+#import <stddef.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
