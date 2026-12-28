@@ -7,9 +7,14 @@ workflows:
       - name: Install build tools
         script: |
           brew install xcodegen ldid wget cmake ninja meson pkg-config glib pixman aarch64-elf-gcc
+          brew install messense/macos-cross-toolchains/aarch64-unknown-linux-gnu
       - name: Build preloaded QEMU + iDroid engine
         script: |
           chmod +x scripts/build-engine.sh && ./scripts/build-engine.sh
+      - name: Stop if the engine is missing
+        script: |
+          grep -q 'AIRBOX_ENABLE_LIBQEMU = 1' build-deps/ios-arm64/AirBoxEngine.xcconfig || { echo "QEMU did not build"; exit 1; }
+          test -s Resources/Image.gz || { echo "Kernel is missing"; exit 1; }
       - name: Generate Xcode project
         script: |
           xcodegen generate
