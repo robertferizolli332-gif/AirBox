@@ -32,7 +32,17 @@ private final class AirBoxDecompressor {
 
     private let method: Method
     private var inflateStream = z_stream()
-    private let compressionStream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+    /// Zero-initialized raw storage: Xcode 27.2 imports `compression_stream`'s
+    /// pointer fields as non-optional, so a memberwise `nil` initializer is
+    /// unavailable. `compression_stream_init` populates the struct after we
+    /// hand it zeroed memory (C NULL pointers).
+    private let compressionStream: UnsafeMutablePointer<compression_stream> = {
+        let size = MemoryLayout<compression_stream>.size
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size,
+                                                  alignment: MemoryLayout<compression_stream>.alignment)
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        return raw.bindMemory(to: compression_stream.self, capacity: 1)
+    }()
     private var lzfseActive = false
 
     init(method: UInt16) throws {
@@ -51,11 +61,6 @@ private final class AirBoxDecompressor {
                 throw AirBoxProvisionerError.decompressionFailed("inflateInit2_ returned \(status)")
             }
         case .lzfse:
-            compressionStream.initialize(to: compression_stream(dst_ptr: nil,
-                                                                 dst_size: 0,
-                                                                 src_ptr: nil,
-                                                                 src_size: 0,
-                                                                 state: nil))
             let status = compression_stream_init(compressionStream,
                                                  COMPRESSION_STREAM_DECODE,
                                                  COMPRESSION_LZFSE)
@@ -73,8 +78,8 @@ private final class AirBoxDecompressor {
             _ = inflateEnd(&inflateStream)
         } else if lzfseActive {
             _ = compression_stream_destroy(compressionStream)
-            compressionStream.deinitialize(count: 1)
         }
+        compressionStream.deinitialize(count: 1)
         compressionStream.deallocate()
     }
 
@@ -142,7 +147,7 @@ private final class AirBoxDecompressor {
                 src.initialize(from: buffer.baseAddress!, count: bytes.count)
             }
         }
-        compressionStream.pointee.src_ptr = src
+        compressionStream.pointee.src_ptr = UnsafePointer(src)
         compressionStream.pointee.src_size = bytes.count
         var output = Data()
         repeat {
