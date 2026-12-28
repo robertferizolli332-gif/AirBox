@@ -15,6 +15,11 @@ workflows:
         script: |
           grep -q 'AIRBOX_ENABLE_LIBQEMU = 1' build-deps/ios-arm64/AirBoxEngine.xcconfig || { echo "QEMU did not build"; exit 1; }
           test -s Resources/Image.gz || { echo "Kernel is missing"; exit 1; }
+      - name: Expose generated QEMU config headers
+        script: |
+          mkdir -p build-deps/ios-arm64/include
+          find vendor -name "config-host.h" -exec cp {} build-deps/ios-arm64/include/ \;
+          find vendor -name "config-target.h" -exec cp {} build-deps/ios-arm64/include/ \;
       - name: Generate Xcode project
         script: |
           xcodegen generate

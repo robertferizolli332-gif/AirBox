@@ -19,7 +19,7 @@ STAGE="$ROOT/build/initramfs-stage"
 CONFIG="$DEPS/AirBoxEngine.xcconfig"
 HUSK="$VENDOR/Husk"
 IDROID="$VENDOR/idroid"
-QEMU_VERSION="qemu-10.0.12-utm"
+QEMU_VERSION="qemu-10.0.12-utm/include"
 ALPINE_VERSION="3.19.1"
 
 mkdir -p "$VENDOR" "$DEPS/lib" "$DEPS/include" "$RES" "$ROOT/build"
