@@ -225,7 +225,7 @@ struct ContentView: View {
     @State private var selectedIPSWURL: URL?
     @State private var selectedRootFSURL: URL?
     @State private var isSessionRunning = false
-    @State private var selectedMemoryMB = 3072
+    @State private var selectedMemoryMB: UInt = 3072
     @State private var statusMessage = "Tap Auto-Download & Boot tvOS or import your own IPSW."
 
     private var bundledRootFSPath: String? {

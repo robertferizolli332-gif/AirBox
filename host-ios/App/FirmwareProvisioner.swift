@@ -140,8 +140,8 @@ private final class AirBoxDecompressor {
         repeat {
             compressionStream.dst_ptr = dst
             compressionStream.dst_size = outputLimit
-            let status = compression_stream_process(&compressionStream,
-                                                    finalize ? COMPRESSION_STREAM_FINALIZE : 0)
+            let flags = finalize ? COMPRESSION_STREAM_FINALIZE : compression_stream_flags(rawValue: 0)
+            let status = compression_stream_process(&compressionStream, flags)
             let produced = outputLimit - compressionStream.dst_size
             if produced > 0 {
                 output.append(dst, count: produced)
@@ -190,7 +190,7 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
     private var session: URLSession!
     private var activeDownload: URLSessionDownloadTask?
     private var extractBaseProgress: Double = 0
-    private var preferredMemoryMB: Int = 3072
+    private var preferredMemoryMB: UInt = 3072
 
     /// Official Apple CDN firmware URLs for Apple TV HD (AppleTV5,3) and
     /// Apple TV 4K (AppleTV6,2), plus a full OTA fallback for AppleTV6,2.
@@ -276,7 +276,7 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
         }
     }
 
-    func autoProvisionAndBoot(memoryMB: Int = 3072) {
+    func autoProvisionAndBoot(memoryMB: UInt = 3072) {
         let preferred = releases.first(where: { $0.signed }) ?? releases.first
         guard let release = preferred else {
             statusMessage = "No firmware release available."
@@ -287,7 +287,7 @@ final class FirmwareProvisioner: NSObject, ObservableObject, URLSessionDownloadD
         downloadAndProvision(from: release.url, displayName: release.name)
     }
 
-    func provision(from localURL: URL, memoryMB: Int = 3072) {
+    func provision(from localURL: URL, memoryMB: UInt = 3072) {
         let copied = vmDirectory.appendingPathComponent(localURL.lastPathComponent)
         do {
             try FileManager.default.createDirectory(at: vmDirectory, withIntermediateDirectories: true)
